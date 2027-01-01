@@ -357,13 +357,20 @@ final class Presentation {
         for code in ["nihao", "yuansheng", "shurulan"] {
           engine.type(code)
           guard engine.words.count == pageSize else { throw Failure("候选数量不符: \(pageSize)") }
-          let checkIndices = [0, pageSize / 2, pageSize - 1]
-          for idx in checkIndices {
+          // Narrow displays may split even nine short candidates across groups.
+          var groups = [[Int]]()
+          for idx in engine.words.indices {
             show(idx)
-            guard let row = view.capsule, row.size.height == 29, row.cells.count == pageSize,
-              row.cells[idx].rect.height == 24, panel.frame.size == row.size,
-              view.hilightedIndex == idx
-            else { throw Failure("胶囊尺寸或选中项不符 (pageSize=\(pageSize))") }
+            guard let row = view.capsule, row.size.height == 29, row.size.width <= 500,
+              row.cells.first(where: { $0.source == idx })?.rect.height == 24,
+              panel.frame.size == row.size, view.hilightedIndex == idx
+            else { throw Failure("胶囊尺寸或选中项不符 (\(code), pageSize=\(pageSize), index=\(idx))") }
+            let indices = row.cells.map { $0.source }
+            if row.groupIndex == groups.count { groups.append(indices) }
+            guard groups.indices.contains(row.groupIndex), groups[row.groupIndex] == indices,
+                  row.groupCount >= groups.count,
+                  idx != pageSize - 1 || groups.count == row.groupCount
+            else { throw Failure("分组随高亮位置变化") }
             guard row.style.background.alphaComponent < 1.0 else {
               throw Failure("微透明底色未生效")
             }
@@ -373,9 +380,9 @@ final class Presentation {
             guard row.style.selection == .controlAccentColor else {
               throw Failure("native 模式高亮未跟随系统强调色")
             }
-            for (i, cell) in row.cells.enumerated() {
+            for cell in row.cells {
               let xy = CGPoint(x: cell.rect.midX, y: cell.rect.midY)
-              guard view.click(at: xy).0 == i, view.click(at: cell.rect.origin).0 == nil else {
+              guard view.click(at: xy).0 == cell.source, view.click(at: cell.rect.origin).0 == nil else {
                 throw Failure("点击区域异常")
               }
             }
@@ -384,6 +391,9 @@ final class Presentation {
                 row: row,
                 url: out.appendingPathComponent("nihao-\(dark ? "dark" : "light")-0.png"))
             }
+          }
+          guard groups.flatMap({ $0 }) == Array(engine.words.indices) else {
+            throw Failure("候选分组丢失、乱序或重复")
           }
         }
         engine.type("nihao")
