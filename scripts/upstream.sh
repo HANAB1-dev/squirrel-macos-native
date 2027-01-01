@@ -22,7 +22,10 @@ export_source() {
   }
   mkdir -p "$dest"
   # Exclude untracked/ignored local files, even if a compiler glob would match them.
-  git -C "$repo" archive "$revision" | tar -xf - -C "$dest"
+  # BSD tar can stop at the end marker while git is writing padding (SIGPIPE).
+  local archive="$WORK/$revision.tar"
+  git -C "$repo" archive --format=tar --output="$archive" "$revision"
+  tar -xf "$archive" -C "$dest"
 }
 
 prepare_sources() {
