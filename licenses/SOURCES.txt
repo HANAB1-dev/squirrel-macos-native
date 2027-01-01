@@ -1,0 +1,25 @@
+Upstream license sources and matching data snapshots
+
+librime  https://github.com/rime/librime/tree/a251145d3aafa33871824a40bbec04c966bd8b56
+Sparkle  https://github.com/sparkle-project/Sparkle/tree/41847a58cdef7506b257591fcca6f9495df591d4
+plum  https://github.com/rime/plum/tree/4c28f11f451facef809b380502874a48ba964ddb
+glog  https://github.com/google/glog/tree/7b134a5c82c0c0b5698bb6bf7a835b230c5638e4
+leveldb  https://github.com/google/leveldb/tree/99b3c03b3284f5886f9ef9a4ef703d57373e61be
+marisa-trie  https://github.com/s-yata/marisa-trie/tree/3e87d53b78e15f2f43783d5e376561a8c9722051
+opencc  https://github.com/BYVoid/OpenCC/tree/556ed22496d650bd0b13b6c163be9814637970ae
+yaml-cpp  https://github.com/jbeder/yaml-cpp/tree/2f86d13775d119edbb69af52e5f566fd65c6953b
+librime-lua  https://github.com/hchunhui/librime-lua/tree/68f9c364a2d25a04c7d4794981d7c796b05ab627
+librime-octagram  https://github.com/lotem/librime-octagram/tree/dfcc15115788c828d9dd7b4bff68067d3ce2ffb8
+librime-predict  https://github.com/rime/librime-predict/tree/920bd41ebf6f9bf6855d14fbe80212e54e749791
+rime-bopomofo  https://github.com/rime/rime-bopomofo/tree/a8c35a4ae3998ac0cdbd02fbb42c883ecada4279
+rime-cangjie  https://github.com/rime/rime-cangjie/tree/0ac8452eeb4abbcd8dd1f9e7314012310743285f
+rime-essay  https://github.com/rime/rime-essay/tree/816b9eeab0f012e896d6c8d4f9b19f1524574378
+rime-luna-pinyin  https://github.com/rime/rime-luna-pinyin/tree/d7b4e52f8021bbad5c5a99b2314ca1771cd6f222
+rime-octagram-data  https://github.com/lotem/rime-octagram-data/tree/bb8e1313552f0f27f2f968031dfaf4563e55d982
+rime-prelude  https://github.com/rime/rime-prelude/tree/db691d2420b8e656a79692a94f9db0fb3e7aa12b
+rime-stroke  https://github.com/rime/rime-stroke/tree/3a4b0f4013e2b4c14b1e80c92b1d4723eb65f39c
+rime-terra-pinyin  https://github.com/rime/rime-terra-pinyin/tree/fa30016a9db2cf7d546ce33968c311525f0d90a0
+Lua-5.4.6  https://github.com/hchunhui/librime-lua/tree/9c53b362229766a97b83683b9541c46679118a90
+rapidjson  https://github.com/Tencent/rapidjson/tree/v1.1.0
+darts-clone  https://github.com/s-yata/darts-clone/tree/master
+boost  https://github.com/boostorg/boost/tree/master

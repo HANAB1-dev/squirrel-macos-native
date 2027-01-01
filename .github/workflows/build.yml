@@ -1,0 +1,52 @@
+name: Build and Verify
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download official Squirrel 1.1.2 base bundle
+        run: |
+          mkdir -p /tmp/squirrel-base
+          curl -fSL -o /tmp/squirrel-base/Squirrel-1.1.2.pkg \
+            https://github.com/rime/squirrel/releases/download/1.1.2/Squirrel-1.1.2.pkg
+          echo "614746013212937623d5bbab9901e9c43d1ec937aa32307d6b6092a05e308287  /tmp/squirrel-base/Squirrel-1.1.2.pkg" | shasum -a 256 -c -
+          pkgutil --expand-full /tmp/squirrel-base/Squirrel-1.1.2.pkg /tmp/squirrel-base/expanded
+          APP_PATH="$(find /tmp/squirrel-base/expanded -maxdepth 4 -name 'Squirrel.app' -type d -print -quit)"
+          test -d "$APP_PATH"
+          echo "SQUIRREL_BASE=$APP_PATH" >> "$GITHUB_ENV"
+
+      - name: Build, test multi-config preview, and verify release artifacts
+        run: |
+          chmod +x scripts/*.sh
+          bash scripts/build.sh --fetch --with-preview
+
+      - name: Check deployment rollback and preference isolation
+        run: |
+          xcrun swiftc -typecheck scripts/session.swift
+          bash tests/release.sh
+          bash tests/deploy.sh dist/Squirrel-Native-v*-arm64.zip
+          bash tests/cursor.sh
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: squirrel-native-arm64
+          path: |
+            dist/Build-v*-arm64.txt
+            dist/Squirrel-Native-v*-arm64.zip
+            dist/Squirrel-Native-v*-arm64.zip.sha256
+            dist/CapsulePreview-v*-arm64.zip
+            dist/CapsulePreview-v*-arm64.zip.sha256

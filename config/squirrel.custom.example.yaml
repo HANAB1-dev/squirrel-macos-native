@@ -1,0 +1,40 @@
+# Squirrel macOS Native 推荐配置示例（放置于 ~/Library/Rime/squirrel.custom.yaml）
+# 修改后请执行「重新部署」生效。
+patch:
+  # 候选栏横排 + 行内预编辑（触发原生胶囊的必要条件）
+  "style/candidate_list_layout": linear
+  "style/inline_preedit": true
+  "style/candidate_format": "[label] [candidate] [comment]"
+
+  "style/show_paging": false
+  # 下面是推荐值。单配色下的同名开关优先于全局设置。
+  # 前两个默认开启。第三项省略时，native 跟随系统，自定义配色沿用自身高亮色。
+  "style/native_capsule": true         # 是否启用原生胶囊候选栏
+  "style/native_translucency": true    # 是否启用微透明底色 + 底层毛玻璃（NSVisualEffectView）
+  "style/follow_system_accent": true   # 是否让选中高亮跟随 macOS 系统强调色（controlAccentColor）
+
+  # 浅色与深色均设为 native 时，自动匹配 macOS 原生外观与系统强调色
+  "style/color_scheme": native
+  "style/color_scheme_dark": native
+
+  # 长句换行回退到原版布局时的圆角与字号参数
+  "style/corner_radius": 15
+  "style/hilited_corner_radius": 16
+  "style/border_width": -7
+  "style/border_height": -12
+  "style/label_font_point": 10
+
+  # 可选：使用自定义浅色配色时，可省略上面的 follow_system_accent，
+  # 可将 style/color_scheme 改为 macos_light，并将 hilited_candidate_back_color 设为 accent：
+  # "preset_color_schemes/macos_light":
+  #   name: macOS 浅色
+  #   color_space: display_p3
+  #   # 鼠须管按 BGR 顺序读取颜色
+  #   back_color: 0xF6F6F6
+  #   candidate_text_color: 0x262626
+  #   label_color: 0x808080
+  #   comment_text_color: 0x808080
+  #   hilited_candidate_back_color: accent
+  #   hilited_candidate_text_color: 0xFFFFFF
+  #   hilited_candidate_label_color: 0xFFFFFF
+  #   hilited_comment_text_color: 0xFFFFFF

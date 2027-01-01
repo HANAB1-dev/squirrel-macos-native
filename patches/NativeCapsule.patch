@@ -1,0 +1,913 @@
+diff --git a/resources/Info.plist b/resources/Info.plist
+index df13876..e54b106 100644
+--- a/resources/Info.plist
++++ b/resources/Info.plist
+@@ -4,6 +4,8 @@
+ <dict>
+ 	<key>TISInputSourceID</key>
+ 	<string>im.rime.inputmethod.Squirrel</string>
++	<key>TISIconIsTemplate</key>
++	<true/>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>English</string>
+ 	<key>CFBundleExecutable</key>
+@@ -30,6 +32,11 @@
+ 			<dict>
+ 				<key>TISInputSourceID</key>
+ 				<string>im.rime.inputmethod.Squirrel.Hans</string>
++				<key>TISIconLabels</key>
++				<dict>
++					<key>Primary</key>
++					<string>中</string>
++				</dict>
+ 				<key>TISIntendedLanguage</key>
+ 				<string>zh-Hans</string>
+ 				<key>tsInputModeAlternateMenuIconFileKey</key>
+@@ -58,6 +65,11 @@
+ 			<dict>
+ 				<key>TISInputSourceID</key>
+ 				<string>im.rime.inputmethod.Squirrel.Hant</string>
++				<key>TISIconLabels</key>
++				<dict>
++					<key>Primary</key>
++					<string>中</string>
++				</dict>
+ 				<key>TISIntendedLanguage</key>
+ 				<string>zh-Hant</string>
+ 				<key>tsInputModeAlternateMenuIconFileKey</key>
+@@ -102,7 +114,7 @@
+ 	<key>NSPrincipalClass</key>
+ 	<string>NSApplication</string>
+ 	<key>SUEnableAutomaticChecks</key>
+-	<true/>
++	<false/>
+ 	<key>SUFeedURL</key>
+ 	<string>https://rime.github.io/release/squirrel/appcast.xml</string>
+ 	<key>SUPublicEDKey</key>
+diff --git a/sources/CapsuleKeys.cc b/sources/CapsuleKeys.cc
+new file mode 100644
+index 0000000..aab68c9
+--- /dev/null
++++ b/sources/CapsuleKeys.cc
+@@ -0,0 +1,6 @@
++// Squirrel macOS Native, 2027-01-01 (GPL-3.0).
++// librime exports its key table with C++ linkage. Share the engine's names
++// and aliases instead of duplicating an X11 key table in the UI.
++#include <rime/key_table.h>
++extern "C" int CapsuleKeycode(const char *name) { return RimeGetKeycodeByName(name); }
++extern "C" int CapsuleModifier(const char *name) { return RimeGetModifierByName(name); }
+diff --git a/sources/CapsulePaging.swift b/sources/CapsulePaging.swift
+new file mode 100644
+index 0000000..fb7f6f9
+--- /dev/null
++++ b/sources/CapsulePaging.swift
+@@ -0,0 +1,122 @@
++// Squirrel macOS Native, 2027-01-01 (GPL-3.0).
++import Foundation
++
++enum CapsuleDirection {
++  case previous, next
++  var up: Bool { self == .previous }
++
++  // A Rime page can contain several visual groups. Use its edge candidate
++  // instead of carrying the previous page's highlighted offset across.
++  func entry(count: Int) -> Int? {
++    guard count > 0 else { return nil }
++    return up ? count - 1 : 0
++  }
++
++  func navigate(origin: (page: Int, row: CapsuleRow)?, api rimeAPI: RimeApi_stdbool,
++                session: RimeSessionId, advance: () -> Bool) -> Bool {
++    if let origin, let target = adjacent(in: origin.row),
++       rimeAPI.highlight_candidate_on_current_page(session, target) {
++      return true
++    }
++    // Let librime handle real page boundaries, including cycle and short
++    // final pages. Correct the offset before reading inline candidate text.
++    let handled = advance()
++    if handled, let origin {
++      var ctx = RimeContext_stdbool.rimeStructInit()
++      if rimeAPI.get_context(session, &ctx) {
++        let page = Int(ctx.menu.page_no)
++        let count = Int(ctx.menu.num_candidates)
++        let focus = Int(ctx.menu.highlighted_candidate_index)
++        _ = rimeAPI.free_context(&ctx)
++        if page != origin.page, let target = entry(count: count), focus != target {
++          _ = rimeAPI.highlight_candidate_on_current_page(session, target)
++        }
++      }
++    }
++    return handled
++  }
++
++  func adjacent(in row: CapsuleRow) -> Int? { up ? row.previous : row.next }
++}
++
++struct CapsuleBindings {
++  struct Key: Hashable {
++    let code, mask: UInt32
++    init(_ code: UInt32, _ mask: UInt32 = 0) { self.code = code; self.mask = mask }
++    init?(_ pattern: String) {
++      if pattern.utf8.count == 1, let byte = pattern.utf8.first {
++        self.init(UInt32(byte))
++        return
++      }
++      let tokens = pattern.components(separatedBy: "+")
++      guard let name = tokens.last, !name.isEmpty else { return nil }
++      let value = CapsuleKeycode(name)
++      guard value != XK_VoidSymbol, value > 0 else { return nil }
++      var flags: UInt32 = 0
++      for token in tokens.dropLast() {
++        let flag = CapsuleModifier(token)
++        guard flag != 0 else { return nil }
++        flags |= UInt32(bitPattern: flag)
++      }
++      self.init(UInt32(value), flags)
++    }
++  }
++
++  private var keys = [Key: CapsuleDirection]()
++  private var pagingKeys = [Key: CapsuleDirection]()
++  private var conditional = Set<Key>()
++
++  func direction(_ code: UInt32, _ mask: UInt32, paging: Bool = false) -> CapsuleDirection? {
++    let key = Key(code, mask)
++    return paging && conditional.contains(key) ? pagingKeys[key] : keys[key]
++  }
++
++  init() {}
++  init(config: SquirrelConfig) {
++    let processors = config.list("engine/processors")
++    guard let selector = processors.firstIndex(of: "selector") else { return }
++    for name in ["Page_Up", "KP_Page_Up", "Up", "KP_Up"] {
++      if let key = Key(name) { keys[key] = .previous }
++    }
++    for name in ["Page_Down", "KP_Page_Down", "Down", "KP_Down"] {
++      if let key = Key(name) { keys[key] = .next }
++    }
++    for (name, action) in config.stringMap("selector/linear/bindings") {
++      guard let key = Key(name) else { continue }
++      switch action {
++      case "previous_page": keys[key] = .previous
++      case "next_page": keys[key] = .next
++      default: keys[key] = nil
++      }
++    }
++    guard let binder = processors.firstIndex(of: "key_binder") else { return }
++    let selectorKeys = keys
++    // Rime gives has_menu priority over composing and always. The last
++    // binding wins ties. Leave context-dependent conflicts to the engine.
++    var priority = [Key: Int]()
++    let levels = ["always": 1, "composing": 2, "has_menu": 3, "paging": 4, "predicting": 5]
++    for path in config.listPaths("key_binder/bindings") {
++      guard let accept = config.getString(path + "/accept"), let key = Key(accept),
++            let condition = config.getString(path + "/when"), let level = levels[condition],
++            level >= priority[key, default: 0] || level == 4,
++            binder < selector || selectorKeys[key] == nil else { continue }
++      let target = config.getString(path + "/send").flatMap(Key.init)
++      let action = target.flatMap { selectorKeys[$0] }
++      if level == 4 {
++        if priority[key] != 5 {
++          conditional.insert(key)
++          pagingKeys[key] = action
++        }
++        continue
++      }
++      if level == 5 {
++        // The public context doesn't expose prediction tags. Defer conflicts.
++        keys[key] = nil
++        conditional.remove(key)
++      } else {
++        keys[key] = action
++      }
++      priority[key] = level
++    }
++  }
++}
+diff --git a/sources/Squirrel-Bridging-Header.h b/sources/Squirrel-Bridging-Header.h
+index 2a2eb84..b761fb4 100644
+--- a/sources/Squirrel-Bridging-Header.h
++++ b/sources/Squirrel-Bridging-Header.h
+@@ -5,3 +5,7 @@
+ 
+ #import <rime_api_stdbool.h>
+ #import <rime/key_table.h>
++
++// Modified by Squirrel macOS Native on 2027-01-01 (GPL-3.0).
++int CapsuleKeycode(const char *name);
++int CapsuleModifier(const char *name);
+diff --git a/sources/SquirrelApplicationDelegate.swift b/sources/SquirrelApplicationDelegate.swift
+index c603760..36ae2c4 100644
+--- a/sources/SquirrelApplicationDelegate.swift
++++ b/sources/SquirrelApplicationDelegate.swift
+@@ -3,54 +3,21 @@
+ //  Squirrel
+ //
+ //  Created by Leo Liu on 5/6/24.
++//  Modified by Squirrel macOS Native on 2026-12-31 and 2027-01-01 (GPL-3.0).
+ //
+ 
+ import UserNotifications
+-import Sparkle
+ import AppKit
+ 
+-final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverDelegate, UNUserNotificationCenterDelegate {
++final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
+   static let rimeWikiURL = URL(string: "https://github.com/rime/home/wiki")!
+-  static let updateNotificationIdentifier = "SquirrelUpdateNotification"
+   static let notificationIdentifier = "SquirrelNotification"
+ 
+   let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
+   var config: SquirrelConfig?
+   var panel: SquirrelPanel?
+   var enableNotifications = false
+-  let updateController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+-  var supportsGentleScheduledUpdateReminders: Bool {
+-    true
+-  }
+-
+-  func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+-    NSApp.setActivationPolicy(.regular)
+-    if !state.userInitiated {
+-      NSApp.dockTile.badgeLabel = "1"
+-      let content = UNMutableNotificationContent()
+-      content.title = NSLocalizedString("A new update is available", comment: "Update")
+-      content.body = NSLocalizedString("Version [version] is now available", comment: "Update").replacingOccurrences(of: "[version]", with: update.displayVersionString)
+-      let request = UNNotificationRequest(identifier: Self.updateNotificationIdentifier, content: content, trigger: nil)
+-      UNUserNotificationCenter.current().add(request)
+-    }
+-  }
+-
+-  func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+-    NSApp.dockTile.badgeLabel = ""
+-    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.updateNotificationIdentifier])
+-  }
+-
+-  func standardUserDriverWillFinishUpdateSession() {
+-    NSApp.setActivationPolicy(.accessory)
+-  }
+-
+-  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+-    if response.notification.request.identifier == Self.updateNotificationIdentifier && response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+-      updateController.updater.checkForUpdates()
+-    }
+-
+-    completionHandler()
+-  }
++  private var checkingRelease = false
+ 
+   func applicationWillFinishLaunching(_ notification: Notification) {
+     panel = SquirrelPanel(position: .zero)
+@@ -84,12 +51,29 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
+     NSWorkspace.shared.open(SquirrelApp.userDir)
+   }
+ 
++  // The upstream appcast would replace this build. Only report release metadata on request.
+   func checkForUpdates() {
+-    if updateController.updater.canCheckForUpdates {
+-      print("Checking for updates")
+-      updateController.updater.checkForUpdates()
+-    } else {
+-      print("Cannot check for updates")
++    guard !checkingRelease else { return }
++    checkingRelease = true
++    Task { @MainActor in
++      defer { checkingRelease = false }
++      let alert = NSAlert()
++      let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1.1.2"
++      do {
++        let latest = try await UpstreamRelease.latest()
++        let newer = UpstreamRelease.isNewer(latest, than: current)
++        alert.messageText = newer ? "鼠须管官方已发布 " + latest : "当前基线已是最新官方版本"
++        alert.informativeText = "定制版基于 " + current + "，官方最新版本为 " + latest + "。\n这里只检查官方版本。直接安装官方版会覆盖定制功能。"
++      } catch {
++        alert.messageText = "暂时无法检查鼠须管官方版本"
++        alert.informativeText = "当前定制版基于 " + current + "。请稍后重试，或前往 GitHub 查看发布记录。"
++      }
++      alert.addButton(withTitle: "关闭")
++      alert.addButton(withTitle: "查看官方发布页")
++      NSApp.activate(ignoringOtherApps: true)
++      if alert.runModal() == .alertSecondButtonReturn {
++        NSWorkspace.shared.open(URL(string: "https://github.com/rime/squirrel/releases")!)
++      }
+     }
+   }
+ 
+@@ -269,6 +253,8 @@ private func notificationHandler(contextObject: UnsafeMutableRawPointer?, sessio
+       String(messageValue![messageValue!.index(after: messageValue!.startIndex)...])
+     }
+     if let optionName = optionName {
++      // Leave the input source indicator to macOS in both directions.
++      guard optionName != "ascii_mode" else { return }
+       optionName.withCString { name in
+         let stateLabelLong = delegate.rimeAPI.get_state_label_abbreviated(sessionId, name, state, false)
+         let stateLabelShort = delegate.rimeAPI.get_state_label_abbreviated(sessionId, name, state, true)
+diff --git a/sources/SquirrelConfig.swift b/sources/SquirrelConfig.swift
+index 3ae74a9..ea261d2 100644
+--- a/sources/SquirrelConfig.swift
++++ b/sources/SquirrelConfig.swift
+@@ -3,6 +3,7 @@
+ //  Squirrel
+ //
+ //  Created by Leo Liu on 5/9/24.
++//  Modified by Squirrel macOS Native on 2026-12-31 and 2027-01-01 (GPL-3.0).
+ //
+ 
+ import AppKit
+@@ -99,6 +100,28 @@ final class SquirrelConfig {
+     return baseConfig?.getColor(option, inSpace: colorSpace)
+   }
+ 
++  func listPaths(_ name: String) -> [String] {
++    guard isOpen else { return [] }
++    return (0..<rimeAPI.config_list_size(&config, name)).map { "\(name)/@\($0)" }
++  }
++
++  func list(_ name: String) -> [String] {
++    listPaths(name).compactMap { getString($0) }
++  }
++
++  func stringMap(_ name: String) -> [String: String] {
++    var iterator = RimeConfigIterator()
++    guard isOpen, rimeAPI.config_begin_map(&iterator, &config, name) else { return [:] }
++    defer { rimeAPI.config_end(&iterator) }
++    var result = [String: String]()
++    while rimeAPI.config_next(&iterator) {
++      if let key = iterator.key, let path = iterator.path {
++        result[String(cString: key)] = getString(String(cString: path))
++      }
++    }
++    return result
++  }
++
+   func getAppOptions(_ appName: String) -> [String: Bool] {
+     let rootKey = "app_options/\(appName)"
+     var appOptions = [String: Bool]()
+@@ -121,6 +144,9 @@ private extension SquirrelConfig {
+   }
+ 
+   func color(from colorStr: String, inSpace colorSpace: SquirrelTheme.RimeColorSpace) -> NSColor? {
++    if colorStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "accent" {
++      return .controlAccentColor
++    }
+     if let matched = try? /0x([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})([A-Fa-f0-9]{2})/.wholeMatch(in: colorStr) {
+       let (_, alpha, blue, green, red) = matched.output
+       return color(alpha: Int(alpha, radix: 16)!, red: Int(red, radix: 16)!, green: Int(green, radix: 16)!, blue: Int(blue, radix: 16)!, colorSpace: colorSpace)
+diff --git a/sources/SquirrelInputController.swift b/sources/SquirrelInputController.swift
+index bad53d9..d75f778 100644
+--- a/sources/SquirrelInputController.swift
++++ b/sources/SquirrelInputController.swift
+@@ -5,6 +5,7 @@
+ //  Created by Leo Liu on 5/7/24.
+ //
+ 
++// Modified by Squirrel macOS Native on 2027-01-01 (GPL-3.0).
+ import InputMethodKit
+ 
+ final class SquirrelInputController: IMKInputController {
+@@ -18,6 +19,7 @@ final class SquirrelInputController: IMKInputController {
+   private var caretPos: Int = 0
+   private var lastModifiers: NSEvent.ModifierFlags = .init()
+   private var session: RimeSessionId = 0
++  private var bindings = CapsuleBindings()
+   private var schemaId: String = ""
+   private var inlinePreedit = false
+   private var inlineCandidate = false
+@@ -113,6 +115,12 @@ final class SquirrelInputController: IMKInputController {
+                                                            caps: modifiers.contains(.capsLock))
+         if rimeKeycode != 0 {
+           let rimeModifiers = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
++          if let origin = NSApp.squirrelAppDelegate.panel?.visibleCapsule,
++             let direction = bindings.direction(rimeKeycode, rimeModifiers,
++               paging: origin.page > 0 || origin.row.groupIndex > 0),
++             !rimeAPI.get_option(session, "ascii_mode") {
++            return navigate(direction) { self.processKey(rimeKeycode, modifiers: rimeModifiers) }
++          }
+           handled = processKey(rimeKeycode, modifiers: rimeModifiers)
+           rimeUpdate()
+         }
+@@ -133,16 +141,18 @@ final class SquirrelInputController: IMKInputController {
+     return success
+   }
+ 
+-  // swiftlint:disable:next identifier_name
+-  func page(up: Bool) -> Bool {
+-    var handled = false
+-    handled = rimeAPI.change_page(session, up)
+-    if handled {
+-      rimeUpdate()
+-    }
++  private func navigate(_ direction: CapsuleDirection, advance: () -> Bool) -> Bool {
++    let panel = NSApp.squirrelAppDelegate.panel
++    let origin = panel?.inputController === self ? panel?.visibleCapsule : nil
++    let handled = direction.navigate(origin: origin, api: rimeAPI, session: session, advance: advance)
++    rimeUpdate()
+     return handled
+   }
+ 
++  func page(up: Bool) -> Bool {
++    navigate(up ? .previous : .next) { self.rimeAPI.change_page(self.session, up) }
++  }
++
+   func moveCaret(forward: Bool) -> Bool {
+     let currentCaretPos = rimeAPI.get_caret_pos(session)
+     guard let input = rimeAPI.get_input(session) else { return false }
+@@ -435,6 +445,9 @@ private extension SquirrelInputController {
+       if let schema_id = status.schema_id, schemaId == "" || schemaId != String(cString: schema_id) {
+         schemaId = String(cString: schema_id)
+         NSApp.squirrelAppDelegate.loadSettings(for: schemaId)
++        let config = SquirrelConfig()
++        bindings = config.open(schemaID: schemaId, baseConfig: nil)
++          ? CapsuleBindings(config: config) : CapsuleBindings()
+         // inline preedit
+         if let panel = NSApp.squirrelAppDelegate.panel {
+           inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
+diff --git a/sources/SquirrelPanel.swift b/sources/SquirrelPanel.swift
+index 6713166..7099394 100644
+--- a/sources/SquirrelPanel.swift
++++ b/sources/SquirrelPanel.swift
+@@ -3,6 +3,7 @@
+ //  Squirrel
+ //
+ //  Created by Leo Liu on 5/10/24.
++//  Modified by Squirrel macOS Native on 2026-12-31 and 2027-01-01 (GPL-3.0).
+ //
+ 
+ import AppKit
+@@ -51,6 +52,7 @@ final class SquirrelPanel: NSPanel {
+     contentView.addSubview(back)
+     contentView.addSubview(view)
+     contentView.addSubview(view.textView)
++    view.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved], owner: self, userInfo: nil))
+     self.contentView = contentView
+   }
+ 
+@@ -71,7 +73,7 @@ final class SquirrelPanel: NSPanel {
+   override func sendEvent(_ event: NSEvent) {
+     switch event.type {
+     case .leftMouseDown:
+-      let (index, _, pagingUp) =  view.click(at: mousePosition())
++      let (index, _, pagingUp) =  view.click(at: mousePosition(event))
+       if let pagingUp {
+         self.pagingUp = pagingUp
+       } else {
+@@ -81,7 +83,7 @@ final class SquirrelPanel: NSPanel {
+         self.index = index
+       }
+     case .leftMouseUp:
+-      let (index, preeditIndex, pagingUp) = view.click(at: mousePosition())
++      let (index, preeditIndex, pagingUp) = view.click(at: mousePosition(event))
+ 
+       if let pagingUp, pagingUp == self.pagingUp {
+         _ = inputController?.page(up: pagingUp)
+@@ -107,7 +109,7 @@ final class SquirrelPanel: NSPanel {
+       }
+       pagingUp = nil
+     case .mouseMoved:
+-      let (index, _, _) = view.click(at: mousePosition())
++      let (index, _, _) = view.click(at: mousePosition(event))
+       if let index = index, cursorIndex != index && index >= 0 && index < candidates.count {
+         update(preedit: preedit, selRange: selRange, caretPos: caretPos, candidates: candidates, comments: comments, labels: labels, highlighted: index, page: page, lastPage: lastPage, update: false)
+       }
+@@ -147,6 +149,11 @@ final class SquirrelPanel: NSPanel {
+     super.sendEvent(event)
+   }
+ 
++  var visibleCapsule: (page: Int, row: CapsuleRow)? {
++    guard isVisible, let row = view.capsule else { return nil }
++    return (page, row)
++  }
++
+   func hide() {
+     statusTimer?.invalidate()
+     statusTimer = nil
+@@ -187,6 +194,14 @@ final class SquirrelPanel: NSPanel {
+     let theme = view.currentTheme
+     currentScreen()
+ 
++    view.capsule = preedit.isEmpty && candidates.indices.contains(index)
++      ? CapsuleRow(theme: theme, dark: view.isDark, words: candidates, notes: comments, labels: labels,
++                   limit: min(500, maxTextWidth() + theme.edgeInset.width * 2), focused: index) : nil
++    if view.capsule != nil {
++      view.hilightedIndex = index
++      show()
++      return
++    }
+     let text = NSMutableAttributedString()
+     let preeditRange: NSRange
+     let highlightedPreeditRange: NSRange
+@@ -317,7 +332,8 @@ final class SquirrelPanel: NSPanel {
+ }
+ 
+ private extension SquirrelPanel {
+-  func mousePosition() -> NSPoint {
++  func mousePosition(_ event: NSEvent) -> NSPoint {
++    if view.capsule != nil { return view.convert(event.locationInWindow, from: nil) }
+     var point = NSEvent.mouseLocation
+     point = self.convertPoint(fromScreen: point)
+     return view.convert(point, from: nil)
+@@ -366,7 +382,7 @@ private extension SquirrelPanel {
+ 
+     var panelRect = NSRect.zero
+     // in vertical mode, the width and height are interchanged
+-    var contentRect = view.contentRect
++    var contentRect = view.capsule.map { CGRect(origin: .zero, size: $0.size) } ?? view.contentRect
+     if theme.memorizeSize && (vertical && position.midY / screenRect.height < 0.5) ||
+         (vertical && position.minX + max(contentRect.width, maxHeight) + theme.edgeInset.width * 2 > screenRect.maxX) {
+       if contentRect.width >= maxHeight {
+@@ -395,7 +411,7 @@ private extension SquirrelPanel {
+         panelRect.origin.x += preeditRect.height + theme.edgeInset.width
+       }
+     } else {
+-      panelRect.size = NSSize(width: min(0.95 * screenRect.width, contentRect.width + theme.edgeInset.width * 2),
++      panelRect.size = view.capsule?.size ?? NSSize(width: min(0.95 * screenRect.width, contentRect.width + theme.edgeInset.width * 2),
+                               height: min(0.95 * screenRect.height, contentRect.height + theme.edgeInset.height * 2))
+       panelRect.size.width += theme.pagingOffset
+       panelRect.origin = NSPoint(x: position.minX - theme.pagingOffset, y: position.minY - SquirrelTheme.offsetHeight - panelRect.height)
+@@ -438,10 +454,13 @@ private extension SquirrelPanel {
+     view.textView.frame.origin.x += theme.pagingOffset
+     view.textView.textContainerInset = theme.edgeInset
+ 
+-    if theme.translucency {
++    let useCapsuleBack = view.capsule != nil && theme.nativeTranslucency
++    if useCapsuleBack || theme.translucency {
++      back.material = useCapsuleBack ? .popover : .hudWindow
+       back.frame = contentView!.bounds
+       back.frame.size.width += theme.pagingOffset
+-      back.appearance = NSApp.effectiveAppearance
++      back.appearance = self.appearance
++      back.layer?.mask = view.shape
+       back.isHidden = false
+     } else {
+       back.isHidden = true
+@@ -453,6 +472,7 @@ private extension SquirrelPanel {
+   }
+ 
+   func show(status message: String) {
++    view.capsule = nil
+     let theme = view.currentTheme
+     let text = NSMutableAttributedString(string: message, attributes: theme.attrs)
+     text.addAttribute(.paragraphStyle, value: theme.paragraphStyle, range: NSRange(location: 0, length: text.length))
+diff --git a/sources/SquirrelTheme.swift b/sources/SquirrelTheme.swift
+index feacfcc..b0a4655 100644
+--- a/sources/SquirrelTheme.swift
++++ b/sources/SquirrelTheme.swift
+@@ -3,6 +3,7 @@
+ //  Squirrel
+ //
+ //  Created by Leo Liu on 5/9/24.
++//  Modified by Squirrel macOS Native on 2026-12-31 (GPL-3.0).
+ //
+ 
+ import AppKit
+@@ -66,6 +67,9 @@ final class SquirrelTheme {
+   private(set) var inlinePreedit = false
+   private(set) var inlineCandidate = false
+   private(set) var showPaging = false
++  private(set) var nativeCapsule = true
++  private(set) var nativeTranslucency = true
++  private(set) var followSystemAccent: Bool?
+ 
+   private var fonts = [NSFont]()
+   private var labelFonts = [NSFont]()
+@@ -200,6 +204,9 @@ final class SquirrelTheme {
+     mutualExclusive ?= config.getBool("style/mutual_exclusive")
+     memorizeSize ?= config.getBool("style/memorize_size")
+     showPaging ?= config.getBool("style/show_paging")
++    nativeCapsule ?= config.getBool("style/native_capsule")
++    nativeTranslucency ?= config.getBool("style/native_translucency")
++    followSystemAccent ?= config.getBool("style/follow_system_accent")
+ 
+     statusMessageType ?= .init(rawValue: config.getString("style/status_message_type") ?? "")
+     candidateFormat ?= config.getString("style/candidate_format")
+@@ -254,6 +261,9 @@ final class SquirrelTheme {
+         translucency ?= config.getBool("\(prefix)/translucency")
+         mutualExclusive ?= config.getBool("\(prefix)/mutual_exclusive")
+         showPaging ?= config.getBool("\(prefix)/show_paging")
++        nativeCapsule ?= config.getBool("\(prefix)/native_capsule")
++        nativeTranslucency ?= config.getBool("\(prefix)/native_translucency")
++        followSystemAccent ?= config.getBool("\(prefix)/follow_system_accent")
+         candidateFormat ?= config.getString("\(prefix)/candidate_format")
+         fontName ?= config.getString("\(prefix)/font_face")
+         fontSize ?= config.getDouble("\(prefix)/font_point")
+@@ -342,3 +352,83 @@ private extension SquirrelTheme {
+                    alpha: blend(foreground: foregroundColor.alphaComponent, background: backgroundColor.alphaComponent))
+   }
+ }
++
++extension SquirrelTheme {
++  struct CapsuleStyle {
++    let text = NSFont.systemFont(ofSize: 16)
++    let number = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular)
++    let note = NSFont.systemFont(ofSize: 12)
++    let background, border, primary, secondary, selection: NSColor
++    let selectionText: NSColor?
++
++    // Compare black and white against linearized sRGB, resolving dynamic colors at paint time.
++    static func luminance(_ rgb: NSColor) -> CGFloat {
++      func linear(_ value: CGFloat) -> CGFloat {
++        let c = min(1, max(0, value))
++        return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
++      }
++      return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
++        + 0.0722 * linear(rgb.blueComponent)
++    }
++
++    static func accentPair(_ color: NSColor) -> (fill: NSColor, text: NSColor) {
++      guard let rgb = color.usingColorSpace(.sRGB) else { return (color, .white) }
++      let y = luminance(rgb)
++      let whiteRatio = 1.05 / (y + 0.05)
++      if whiteRatio >= 4.5 { return (color, .white) }
++      // Preserve the familiar white glyphs on system blue with a small tonal correction.
++      if whiteRatio >= 3.5 {
++        var lo: CGFloat = 0, hi: CGFloat = 1
++        func shade(_ k: CGFloat) -> NSColor {
++          NSColor(srgbRed: rgb.redComponent * k, green: rgb.greenComponent * k,
++                  blue: rgb.blueComponent * k, alpha: 1)
++        }
++        for _ in 0..<10 {
++          let mid = (lo + hi) / 2
++          if 1.05 / (luminance(shade(mid)) + 0.05) >= 4.55 { lo = mid } else { hi = mid }
++        }
++        return (shade(lo), .white)
++      }
++      return (color, .black)
++    }
++
++    var highlight: (fill: NSColor, text: NSColor) {
++      if let selectionText { return (selection, selectionText) }
++      return Self.accentPair(selection)
++    }
++  }
++
++  func capsuleStyle(dark: Bool) -> CapsuleStyle {
++    let useAccent = followSystemAccent ?? native
++    if native {
++      let selection: NSColor = useAccent
++        ? .controlAccentColor
++        : (dark ? NSColor(srgbRed: 0.04, green: 0.42, blue: 0.88, alpha: 1)
++                : NSColor(displayP3Red: 0.204, green: 0.471, blue: 0.965, alpha: 1))
++      if dark {
++        return CapsuleStyle(background: NSColor(white: 0.16, alpha: nativeTranslucency ? 0.72 : 1),
++                            border: NSColor(white: 1.0, alpha: nativeTranslucency ? 0.18 : 0.30),
++                            primary: .white, secondary: NSColor(white: 0.76, alpha: 1),
++                            selection: selection, selectionText: nil)
++      }
++      return CapsuleStyle(background: NSColor(white: 0.965, alpha: nativeTranslucency ? 0.78 : 1),
++                          border: NSColor(white: 0.0, alpha: nativeTranslucency ? 0.14 : 0.22),
++                          primary: NSColor(white: 0.15, alpha: 1), secondary: NSColor(white: 0.48, alpha: 1),
++                          selection: selection, selectionText: nil)
++    }
++    let background: NSColor
++    if nativeTranslucency {
++      let maxAlpha: CGFloat = dark ? 0.74 : 0.80
++      background = backgroundColor.alphaComponent > maxAlpha
++        ? backgroundColor.withAlphaComponent(maxAlpha) : backgroundColor
++    } else {
++      background = backgroundColor
++    }
++    let selection: NSColor = useAccent ? .controlAccentColor : (highlightedBackColor ?? .controlAccentColor)
++    let selectionText: NSColor? = selection == .controlAccentColor ? nil : highlightedCandidateTextColor
++    let border = borderColor ?? NSColor(white: dark ? 1.0 : 0.0, alpha: dark ? 0.18 : 0.14)
++    return CapsuleStyle(background: background, border: border,
++                        primary: candidateTextColor, secondary: candidateLabelColor ?? .secondaryLabelColor,
++                        selection: selection, selectionText: selectionText)
++  }
++}
+diff --git a/sources/SquirrelView.swift b/sources/SquirrelView.swift
+index 39529b7..a3279f8 100644
+--- a/sources/SquirrelView.swift
++++ b/sources/SquirrelView.swift
+@@ -3,6 +3,7 @@
+ //  Squirrel
+ //
+ //  Created by Leo Liu on 5/9/24.
++//  Modified by Squirrel macOS Native on 2026-12-31 and 2027-01-01 (GPL-3.0).
+ //
+ 
+ import AppKit
+@@ -34,6 +35,16 @@ final class SquirrelView: NSView {
+   var highlightedPreeditRange: NSRange = .empty
+   var separatorWidth: CGFloat = 0
+   var shape = CAShapeLayer()
++  var capsule: CapsuleRow? {
++    didSet {
++      textView.isHidden = capsule != nil
++      if let capsule {
++        shape.frame = CGRect(origin: .zero, size: capsule.size)
++        shape.path = capsule.outline
++      }
++      needsDisplay = true
++    }
++  }
+   private var downPath: CGPath?
+   private var upPath: CGPath?
+ 
+@@ -130,6 +141,13 @@ final class SquirrelView: NSView {
+   // All draws happen here
+   // swiftlint:disable:next cyclomatic_complexity
+   override func draw(_ dirtyRect: NSRect) {
++    if let capsule, let context = NSGraphicsContext.current?.cgContext {
++      layer?.sublayers = nil
++      effectiveAppearance.performAsCurrentDrawingAppearance {
++        capsule.paint(hilightedIndex, in: context)
++      }
++      return
++    }
+     var backgroundPath: CGPath?
+     var preeditPath: CGPath?
+     var candidatePaths: CGMutablePath?
+@@ -309,6 +327,7 @@ final class SquirrelView: NSView {
+   }
+ 
+   func click(at clickPoint: NSPoint) -> (Int?, Int?, Bool?) {
++    if let capsule { return (capsule.index(at: clickPoint), nil, nil) }
+     var index = 0
+     var candidateIndex: Int?
+     var preeditIndex: Int?
+@@ -766,3 +785,149 @@ private extension SquirrelView {
+     return (layer, downPath, upPath)
+   }
+ }
++
++// A single horizontal row uses one layout for painting and hit testing.
++// Any unsupported format or wrapping row stays on the original TextKit path.
++struct CapsuleRow {
++  let previous, next: Int?
++  let groupIndex, groupCount: Int
++  struct Cell {
++    let source: Int
++    let rect: CGRect
++    let label: String
++    let word: String
++    let note: String
++    let labelWidth: CGFloat
++    let wordWidth: CGFloat
++  }
++  let cells: [Cell]
++  let size: CGSize
++  let style: SquirrelTheme.CapsuleStyle
++  private static let inset: CGFloat = 2.5
++  private static let gap: CGFloat = 4
++  private static let leading: CGFloat = 3.5
++  private static let trailing: CGFloat = 6
++  private static let labelGap: CGFloat = 4.5
++
++  init?(theme: SquirrelTheme, dark: Bool, words: [String], notes: [String],
++        labels: [String], limit: CGFloat, focused: Int) {
++    guard theme.nativeCapsule, theme.linear, !theme.vertical, !theme.showPaging, !words.isEmpty,
++          theme.inlinePreedit, theme.candidateFormat == "[label] [candidate] [comment]",
++          words.count == notes.count else { return nil }
++    let palette = theme.capsuleStyle(dark: dark)
++    style = palette
++    func measure(_ text: String, _ font: NSFont) -> CGFloat {
++      ceil((text as NSString).size(withAttributes: [.font: font]).width * 2) / 2
++    }
++    // Each group is a viewport into a single Rime page. Never renumber its keys.
++    var groups: [[Cell]] = [[]]
++    var x = Self.inset
++    let keys = labels.count == 1 ? labels[0].map(String.init) : labels
++    for i in words.indices {
++      let word = words[i].precomposedStringWithCanonicalMapping
++      let label = keys.indices.contains(i) ? keys[i] : String(i + 1)
++      let note = notes[i]
++      guard !word.isEmpty, !label.contains(where: { $0.isNewline }) else { return nil }
++      let lw = max(5, measure(label, palette.number))
++      let available = floor(limit - Self.inset * 2 - Self.leading - Self.trailing - lw - Self.labelGap)
++      guard available >= 32 else { return nil }
++      func lines(_ text: String, font: NSFont) -> [String] {
++        var result: [String] = []
++        for part in text.split(omittingEmptySubsequences: true, whereSeparator: { $0.isNewline }) {
++          let string = String(part)
++          if measure(string, font) <= available { result.append(string); continue }
++          let attributed = NSAttributedString(string: string, attributes: [.font: font])
++          let setter = CTTypesetterCreateWithAttributedString(attributed)
++          var offset = 0
++          while offset < attributed.length {
++            let count = CTTypesetterSuggestLineBreak(setter, offset, Double(available - 1))
++            guard count > 0 else { return [] }
++            let range = NSRange(location: offset, length: count)
++            result.append((string as NSString).substring(with: range).trimmingCharacters(in: .whitespaces))
++            offset += count
++          }
++        }
++        return result
++      }
++      let parts = lines(word, font: palette.text)
++      guard !parts.isEmpty else { return nil }
++      var rows = parts.map { ($0, "") }
++      if !note.isEmpty {
++        if !note.contains(where: { $0.isNewline }),
++           measure(parts.last!, palette.text) + 4 + measure(note, palette.note) <= available {
++          rows[rows.count - 1].1 = note
++        } else {
++          rows += lines(note, font: palette.note).map { ("", $0) }
++        }
++      }
++      for (line, pair) in rows.enumerated() {
++        let ww = measure(pair.0, palette.text)
++        let nw = pair.1.isEmpty ? 0 : (ww > 0 ? 4 : 0) + measure(pair.1, palette.note)
++        let width = max(24, Self.leading + Self.trailing + lw + Self.labelGap + ww + nw)
++        if line == 0 && !groups.last!.isEmpty &&
++          (rows.count > 1 || x + width + Self.inset > limit) {
++          groups.append([])
++          x = Self.inset
++        }
++        let rect = CGRect(x: x, y: Self.inset + CGFloat(line) * 26, width: width, height: 24)
++        groups[groups.count - 1].append(Cell(source: i, rect: rect, label: line == 0 ? label : "",
++          word: pair.0, note: pair.1, labelWidth: lw, wordWidth: ww))
++      }
++      x = rows.count > 1 ? limit : groups.last!.last!.rect.maxX + Self.gap
++    }
++    guard let group = groups.firstIndex(where: { $0.first!.source <= focused && focused <= $0.last!.source }) else { return nil }
++    cells = groups[group]
++    previous = group > 0 ? groups[group-1].first!.source : nil
++    next = group+1 < groups.count ? groups[group+1].first!.source : nil
++    groupIndex = group
++    groupCount = groups.count
++    size = CGSize(width: ceil(cells.map { $0.rect.maxX }.max()! + Self.inset),
++                  height: cells.last!.rect.maxY + Self.inset)
++  }
++
++  private func path(_ rect: CGRect) -> CGPath {
++    let radius = min(rect.width, rect.height, 29) / 2
++    return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
++  }
++
++  var outline: CGPath { path(CGRect(origin: .zero, size: size)) }
++
++  func index(at point: CGPoint) -> Int? {
++    cells.first { $0.rect.contains(point) && path($0.rect).contains(point) }?.source
++  }
++
++  // The drawing context has its origin at the top left.
++  func paint(_ index: Int, in context: CGContext) {
++    context.saveGState()
++    defer { context.restoreGState() }
++    let border = CGRect(origin: .zero, size: size).insetBy(dx: 0.25, dy: 0.25)
++    context.addPath(path(border))
++    context.setFillColor(style.background.cgColor)
++    context.setStrokeColor(style.border.cgColor)
++    context.setLineWidth(0.5)
++    context.drawPath(using: .fillStroke)
++    var lineY: CGFloat = 0
++    func draw(_ string: String, at x: CGFloat, font: NSFont, color: NSColor) {
++      let y = lineY + (29 - font.ascender + font.descender).rounded() / 2 - (font === style.text ? 0.5 : 0)
++      (string as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: color])
++    }
++    let (fill, activeText) = style.highlight
++    for cell in cells {
++      lineY = cell.rect.minY - Self.inset
++      let selected = cell.source == index
++      if selected {
++        context.addPath(path(cell.rect))
++        context.setFillColor(fill.cgColor)
++        context.fillPath()
++      }
++      let left = cell.rect.minX + Self.leading
++      let start = left + cell.labelWidth + Self.labelGap
++      let secondary = selected ? activeText : style.secondary
++      draw(cell.label, at: left, font: style.number, color: secondary)
++      draw(cell.word, at: start, font: style.text, color: selected ? activeText : style.primary)
++      if !cell.note.isEmpty {
++        draw(cell.note, at: start + cell.wordWidth + (cell.wordWidth > 0 ? 4 : 0), font: style.note, color: secondary)
++      }
++    }
++  }
++}
+diff --git a/sources/UpstreamRelease.swift b/sources/UpstreamRelease.swift
+new file mode 100644
+index 0000000..cf86cec
+--- /dev/null
++++ b/sources/UpstreamRelease.swift
+@@ -0,0 +1,30 @@
++//  Modified by Squirrel macOS Native on 2026-12-31 (GPL-3.0).
++import Foundation
++
++struct UpstreamRelease: Decodable {
++  let tag_name: String
++
++  static func latest() async throws -> String {
++    let url = URL(string: "https://api.github.com/repos/rime/squirrel/releases/latest")!
++    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
++    request.setValue("Squirrel-Native-Capsule", forHTTPHeaderField: "User-Agent")
++    let (data, response) = try await URLSession.shared.data(for: request)
++    return try parse(data, response: response)
++  }
++
++  static func isNewer(_ version: String, than current: String) -> Bool {
++    current.compare(version, options: .numeric) == .orderedAscending
++  }
++
++  static func parse(_ data: Data, response: URLResponse) throws -> String {
++    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
++    return try version(in: data)
++  }
++
++  static func version(in data: Data) throws -> String {
++    let tag = try JSONDecoder().decode(Self.self, from: data).tag_name
++    let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
++    guard version.wholeMatch(of: /[0-9]+(\.[0-9]+){1,3}/) != nil else { throw URLError(.cannotParseResponse) }
++    return version
++  }
++}

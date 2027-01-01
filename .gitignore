@@ -1,0 +1,16 @@
+# Build artifacts & release archives (upload zips to GitHub Releases instead of git)
+dist/
+build/
+LocalBuild.*/
+Build.*/
+*.zip
+*.tar.gz
+*.app/
+
+# Generated icon PDFs (compiled locally from icons/*.m)
+icons/*.pdf
+
+# macOS & personal files
+.DS_Store
+*.userdb/
+custom_phrase.txt
